@@ -1,5 +1,4 @@
 use crate::{cli, common::*, relay, schedule};
-use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -579,7 +578,7 @@ impl Client {
         }
         let time = self
             .synced
-            .and_then(|at| DateTime::<Utc>::from_timestamp_secs(at as i64));
+            .and_then(|at| schedule::local_datetime(at as i64));
         let designated = self.reply["runner"] == true;
         let request = runner_request();
         let scheduling = match request {
@@ -602,10 +601,7 @@ impl Client {
             (true, false) => "허브 연결 안 됨".to_owned(),
         };
         if let Some(time) = time {
-            notice.push_str(&format!(
-                " · 마지막 동기화 {}",
-                time.format("%m/%d %H:%M UTC")
-            ));
+            notice.push_str(&format!(" · 마지막 동기화 {}", time.format("%m/%d %H:%M")));
         }
         if mismatch {
             notice.push_str(" · 계정이 일치하지 않는 항목은 로컬 표시");

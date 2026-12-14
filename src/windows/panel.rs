@@ -270,23 +270,27 @@ impl Surface {
                     let size = (height - 6.0).clamp(14.0, 22.0);
                     canvas.logo(index, ink, x + size / 2.0, middle, size);
                     x += size + 6.0;
-                    for (row, key) in ["H", "W"].into_iter().enumerate() {
-                        let y = if row == 0 { middle / 2.0 } else { middle * 1.5 };
+                    // Same grid as the GNOME panel: period, right-aligned value (3.1em), stale marker (0.65em).
+                    let keys = ["H", "W"];
+                    let label = keys
+                        .iter()
+                        .map(|key| canvas.regular.width(canvas.graphics, key))
+                        .fold(0.0, f32::max)
+                        + 2.0;
+                    let value = (font_size * 3.1).max(canvas.bold.width(canvas.graphics, "100%"));
+                    let line = (font_size * 1.3).min(height / 2.0);
+                    for (row, key) in keys.into_iter().enumerate() {
+                        let y = middle + (row as f32 - 0.5) * line;
                         canvas.text(&canvas.regular, key, x, y, canvas.foreground);
                         let amount = service.values[row].map_or_else(|| "—".into(), percent_text);
                         let width = canvas.bold.width(canvas.graphics, &amount);
-                        canvas.text(
-                            &canvas.bold,
-                            &amount,
-                            x + 44.0 - width,
-                            y,
-                            canvas.foreground,
-                        );
-                        if service.stale[row] {
-                            canvas.text(&canvas.regular, "*", x + 44.0, y, canvas.foreground);
+                        let right = x + label + value;
+                        canvas.text(&canvas.bold, &amount, right - width, y, canvas.foreground);
+                        if service.stale[row] && service.values[row].is_some() {
+                            canvas.text(&canvas.regular, "*", right, y, canvas.foreground);
                         }
                     }
-                    x += 52.0;
+                    x += label + value + font_size * 0.65;
                 }
                 _ => {
                     let left = x;

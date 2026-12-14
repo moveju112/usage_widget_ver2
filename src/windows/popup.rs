@@ -47,7 +47,6 @@ impl Style {
             1 => Self::List,
             3 => Self::Columns,
             4 => Self::Cards,
-            0 if display.panel != 2 => Self::List,
             _ => Self::Meters,
         }
     }
@@ -750,21 +749,20 @@ impl Painter<'_> {
                 } else {
                     &self.canvas.regular
                 };
+                // Same "└ model" sub-row as GNOME, drawn so it does not depend on the font's box glyphs.
                 if row.model {
-                    self.canvas.rounded(
-                        PADDING + 5.0,
-                        center - 6.0,
-                        1.0,
-                        7.0,
-                        0.0,
-                        self.colors.muted,
-                    );
-                    self.line(PADDING + 5.0, center, PADDING + 11.0);
+                    if let Some(pen) = pen(self.colors.muted, 1.2) {
+                        let x = PADDING + 8.0;
+                        unsafe {
+                            GdipDrawLine(self.canvas.graphics, pen.ptr, x, center - 8.0, x, center);
+                            GdipDrawLine(self.canvas.graphics, pen.ptr, x, center, x + 6.0, center);
+                        }
+                    }
                 }
                 self.text(
                     font,
                     &row.name,
-                    PADDING + if row.model { 15.0 } else { 4.0 },
+                    PADDING + if row.model { 18.0 } else { 4.0 },
                     amount - if row.model { 38.0 } else { 46.0 },
                     center,
                     self.colors.text,
