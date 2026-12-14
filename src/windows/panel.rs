@@ -30,6 +30,10 @@ const PARGB: i32 = 0x000e200b;
 const ICON_SIZE: usize = 48;
 // Consecutive 48×48 alpha masks rendered from extension/{claude,codex}-symbolic.svg.
 const ICONS: &[u8; 2 * ICON_SIZE * ICON_SIZE] = include_bytes!("panel-icons.alpha");
+// D2Coding's gasp table turns anti-aliasing off at 9–16 px, and every GridFit hint obeys it,
+// so taskbar and popup text came out as jagged 1-bit glyphs. Unhinted anti-aliasing ignores gasp;
+// Canvas::text still starts each string on a whole pixel to keep it from smearing.
+const TEXT_HINT: TextRenderingHint = TextRenderingHintAntiAlias;
 // Windows does not ship D2Coding, so its regular and bold faces are bundled (SIL OFL 1.1, fonts/OFL.txt).
 const FONT_NAME: *const u16 = w!("D2Coding");
 const FONT_FILES: [&[u8]; 2] = [
@@ -242,9 +246,7 @@ impl Surface {
             GdipGraphicsClear(graphics.ptr, frame.colors.background);
             GdipSetSmoothingMode(graphics.ptr, SmoothingModeAntiAlias);
             GdipSetInterpolationMode(graphics.ptr, InterpolationModeHighQualityBicubic);
-            // ClearType needs an opaque background, so the transparent taskbar surface uses hinted
-            // grayscale text; unhinted text blurs at taskbar sizes.
-            GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintAntiAliasGridFit);
+            GdipSetTextRenderingHint(graphics.ptr, TEXT_HINT);
             GdipScaleWorldTransform(graphics.ptr, scale, scale, MatrixOrderPrepend);
         }
         let height = frame.height as f32 / scale;

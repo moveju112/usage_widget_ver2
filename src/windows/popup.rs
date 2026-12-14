@@ -574,8 +574,7 @@ fn graphics(dc: HDC, scale: f32) -> Option<Resource<GpGraphics>> {
     })?;
     unsafe {
         GdipSetSmoothingMode(graphics.ptr, SmoothingModeAntiAlias);
-        // The popup is opaque, so it can use the same ClearType text as native Windows UI.
-        GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintClearTypeGridFit);
+        GdipSetTextRenderingHint(graphics.ptr, super::TEXT_HINT);
         GdipSetInterpolationMode(graphics.ptr, InterpolationModeHighQualityBicubic);
         GdipScaleWorldTransform(graphics.ptr, scale, scale, MatrixOrderPrepend);
     }
