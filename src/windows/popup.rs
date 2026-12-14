@@ -583,8 +583,7 @@ fn graphics(dc: HDC, scale: f32) -> Option<Resource<GpGraphics>> {
 }
 
 fn font(size: f32, weight: i32) -> Option<Text> {
-    // GDI+ does not link fonts, so a Latin-only face would mix in a fallback for Hangul.
-    Text::new(w!("Malgun Gothic"), size, weight)
+    Text::new(size, weight)
 }
 
 fn draw_button(item: &DRAWITEMSTRUCT, scale: f32) {
@@ -950,7 +949,7 @@ fn paint(open: &Open, dc: HDC) {
         font(13.0, FontStyleRegular),
         font(16.0, FontStyleBold),
         font(12.0, FontStyleRegular),
-        Text::new(w!("Malgun Gothic"), 18.0, FontStyleBold),
+        font(18.0, FontStyleBold),
         font(17.0, FontStyleBold),
     ) else {
         return;
@@ -958,6 +957,7 @@ fn paint(open: &Open, dc: HDC) {
     let colors = Palette::current();
     let canvas = Canvas {
         graphics: graphics.ptr,
+        scale: p.scale,
         foreground: colors.text,
         regular,
         bold,

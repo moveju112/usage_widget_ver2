@@ -8,6 +8,7 @@ use super::{
 use std::{
     cell::RefCell,
     ptr::{null, null_mut},
+    sync::OnceLock,
 };
 use windows_sys::{
     Win32::{
@@ -29,6 +30,37 @@ const PARGB: i32 = 0x000e200b;
 const ICON_SIZE: usize = 48;
 // Consecutive 48×48 alpha masks rendered from extension/{claude,codex}-symbolic.svg.
 const ICONS: &[u8; 2 * ICON_SIZE * ICON_SIZE] = include_bytes!("panel-icons.alpha");
+// Windows does not ship D2Coding, so its regular and bold faces are bundled (SIL OFL 1.1, fonts/OFL.txt).
+const FONT_NAME: *const u16 = w!("D2Coding");
+const FONT_FILES: [&[u8]; 2] = [
+    include_bytes!("fonts/D2Coding.ttf"),
+    include_bytes!("fonts/D2CodingBold.ttf"),
+];
+
+/// GDI+ stays started for the whole process: the bundled fonts and every family created
+/// from them must outlive all panels and popups, including overlapping test threads.
+/// Holds the private font collection address, or 0 when the fonts could not be loaded.
+fn gdiplus() -> Option<usize> {
+    static STARTED: OnceLock<Option<usize>> = OnceLock::new();
+    *STARTED.get_or_init(|| {
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..Default::default()
+        };
+        let mut token = 0;
+        if unsafe { GdiplusStartup(&mut token, &input, null_mut()) } != Ok {
+            return None;
+        }
+        let mut fonts = null_mut();
+        if unsafe { GdipNewPrivateFontCollection(&mut fonts) } != Ok {
+            return Some(0);
+        }
+        for data in FONT_FILES {
+            unsafe { GdipPrivateAddMemoryFont(fonts, data.as_ptr().cast(), data.len() as i32) };
+        }
+        Some(fonts as usize)
+    })
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Colors {
@@ -105,19 +137,12 @@ struct Frame {
 }
 
 pub(super) struct Panel {
-    token: usize,
     cached: RefCell<Option<(Frame, i32)>>,
 }
 
 impl Panel {
     pub fn new() -> Option<Self> {
-        let input = GdiplusStartupInput {
-            GdiplusVersion: 1,
-            ..Default::default()
-        };
-        let mut token = 0;
-        (unsafe { GdiplusStartup(&mut token, &input, null_mut()) } == Ok).then(|| Self {
-            token,
+        gdiplus().map(|_| Self {
             cached: RefCell::default(),
         })
     }
@@ -148,12 +173,6 @@ impl Panel {
         surface.present(window, width, height)?;
         self.cached.replace(Some((frame, width)));
         Some(width)
-    }
-}
-
-impl Drop for Panel {
-    fn drop(&mut self) {
-        unsafe { GdiplusShutdown(self.token) };
     }
 }
 
@@ -223,8 +242,9 @@ impl Surface {
             GdipGraphicsClear(graphics.ptr, frame.colors.background);
             GdipSetSmoothingMode(graphics.ptr, SmoothingModeAntiAlias);
             GdipSetInterpolationMode(graphics.ptr, InterpolationModeHighQualityBicubic);
-            // ClearType needs an opaque background; the taskbar surface is transparent.
-            GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintAntiAlias);
+            // ClearType needs an opaque background, so the transparent taskbar surface uses hinted
+            // grayscale text; unhinted text blurs at taskbar sizes.
+            GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintAntiAliasGridFit);
             GdipScaleWorldTransform(graphics.ptr, scale, scale, MatrixOrderPrepend);
         }
         let height = frame.height as f32 / scale;
@@ -233,12 +253,11 @@ impl Surface {
         } else {
             12.0
         };
-        // Segoe UI digits share one width, so the stacked columns stay aligned.
-        let font_name = w!("Segoe UI");
-        let regular = Text::new(font_name, font_size, FontStyleRegular)?;
-        let bold = Text::new(font_name, font_size, FontStyleBold)?;
+        let regular = Text::new(font_size, FontStyleRegular)?;
+        let bold = Text::new(font_size, FontStyleBold)?;
         let canvas = Canvas {
             graphics: graphics.ptr,
+            scale,
             foreground: frame.colors.foreground,
             regular,
             bold,
@@ -409,9 +428,15 @@ struct Text {
 }
 
 impl Text {
-    fn new(name: *const u16, size: f32, style: i32) -> Option<Self> {
+    fn new(size: f32, style: i32) -> Option<Self> {
+        let fonts = gdiplus()? as *mut GpFontCollection;
         let family = Resource::new(GdipDeleteFontFamily, |out| unsafe {
-            GdipCreateFontFamilyFromName(name, null_mut(), out)
+            GdipCreateFontFamilyFromName(FONT_NAME, fonts, out)
+        })
+        .or_else(|| {
+            Resource::new(GdipDeleteFontFamily, |out| unsafe {
+                GdipCreateFontFamilyFromName(w!("Malgun Gothic"), null_mut(), out)
+            })
         })
         .or_else(|| {
             Resource::new(GdipDeleteFontFamily, |out| unsafe {
@@ -452,12 +477,18 @@ impl Text {
 
 struct Canvas {
     graphics: *mut GpGraphics,
+    /// Device pixels per logical unit, used to start text on whole pixels.
+    scale: f32,
     foreground: u32,
     regular: Text,
     bold: Text,
 }
 
 impl Canvas {
+    fn snap(&self, value: f32) -> f32 {
+        (value * self.scale).round() / self.scale
+    }
+
     fn text(&self, text: &Text, value: &str, x: f32, y: f32, color: u32) -> f32 {
         let value = wide(value);
         let bounds = text.measure(self.graphics, &value);
@@ -469,8 +500,8 @@ impl Canvas {
                     -1,
                     text.font.ptr,
                     &RectF {
-                        X: x,
-                        Y: y - bounds.Height / 2.0,
+                        X: self.snap(x),
+                        Y: self.snap(y - bounds.Height / 2.0),
                         Width: 0.0,
                         Height: 0.0,
                     },
@@ -677,6 +708,21 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn bundled_d2coding_loads_both_weights() {
+        let fonts = gdiplus().unwrap() as *mut GpFontCollection;
+        assert!(!fonts.is_null());
+        let family = Resource::new(GdipDeleteFontFamily, |out| unsafe {
+            GdipCreateFontFamilyFromName(FONT_NAME, fonts, out)
+        })
+        .expect("D2Coding is missing from the bundled collection");
+        for style in [FontStyleRegular, FontStyleBold] {
+            let mut available = 0;
+            unsafe { GdipIsStyleAvailable(family.ptr, style, &mut available) };
+            assert_ne!(available, 0, "style {style}");
         }
     }
 }
