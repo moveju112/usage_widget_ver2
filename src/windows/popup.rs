@@ -574,7 +574,8 @@ fn graphics(dc: HDC, scale: f32) -> Option<Resource<GpGraphics>> {
     })?;
     unsafe {
         GdipSetSmoothingMode(graphics.ptr, SmoothingModeAntiAlias);
-        GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintAntiAliasGridFit);
+        // The popup is opaque, so it can use the same ClearType text as native Windows UI.
+        GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintClearTypeGridFit);
         GdipSetInterpolationMode(graphics.ptr, InterpolationModeHighQualityBicubic);
         GdipScaleWorldTransform(graphics.ptr, scale, scale, MatrixOrderPrepend);
     }
@@ -582,7 +583,8 @@ fn graphics(dc: HDC, scale: f32) -> Option<Resource<GpGraphics>> {
 }
 
 fn font(size: f32, weight: i32) -> Option<Text> {
-    Text::new(w!("Segoe UI"), size, weight)
+    // GDI+ does not link fonts, so a Latin-only face would mix in a fallback for Hangul.
+    Text::new(w!("Malgun Gothic"), size, weight)
 }
 
 fn draw_button(item: &DRAWITEMSTRUCT, scale: f32) {

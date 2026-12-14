@@ -223,7 +223,8 @@ impl Surface {
             GdipGraphicsClear(graphics.ptr, frame.colors.background);
             GdipSetSmoothingMode(graphics.ptr, SmoothingModeAntiAlias);
             GdipSetInterpolationMode(graphics.ptr, InterpolationModeHighQualityBicubic);
-            GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintAntiAliasGridFit);
+            // ClearType needs an opaque background; the taskbar surface is transparent.
+            GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintAntiAlias);
             GdipScaleWorldTransform(graphics.ptr, scale, scale, MatrixOrderPrepend);
         }
         let height = frame.height as f32 / scale;
@@ -232,11 +233,8 @@ impl Surface {
         } else {
             12.0
         };
-        let font_name = if frame.mode == 1 {
-            w!("Consolas")
-        } else {
-            w!("Segoe UI")
-        };
+        // Segoe UI digits share one width, so the stacked columns stay aligned.
+        let font_name = w!("Segoe UI");
         let regular = Text::new(font_name, font_size, FontStyleRegular)?;
         let bold = Text::new(font_name, font_size, FontStyleBold)?;
         let canvas = Canvas {
