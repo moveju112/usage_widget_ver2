@@ -30,10 +30,16 @@ const PARGB: i32 = 0x000e200b;
 const ICON_SIZE: usize = 48;
 // Consecutive 48×48 alpha masks rendered from extension/{claude,codex}-symbolic.svg.
 const ICONS: &[u8; 2 * ICON_SIZE * ICON_SIZE] = include_bytes!("panel-icons.alpha");
-// D2Coding's gasp table turns anti-aliasing off at 9–16 px, and every GridFit hint obeys it,
-// so taskbar and popup text came out as jagged 1-bit glyphs. Unhinted anti-aliasing ignores gasp;
-// Canvas::text still starts each string on a whole pixel to keep it from smearing.
-const TEXT_HINT: TextRenderingHint = TextRenderingHintAntiAlias;
+/// Text faces. The taskbar is a transparent layered window and its text is about 13 px; a
+/// real-Windows render showed D2Coding jagged or blurred there with every GDI+ and GDI mode
+/// (its gasp table turns smoothing off at 9–16 px), while Segoe UI stays crisp with hinted
+/// grayscale anti-aliasing. The opaque popup renders the bundled D2Coding cleanly with ClearType.
+#[derive(Clone, Copy)]
+pub(super) enum Face {
+    Taskbar,
+    Popup,
+}
+
 // Windows does not ship D2Coding, so its regular and bold faces are bundled (SIL OFL 1.1, fonts/OFL.txt).
 const FONT_NAME: *const u16 = w!("D2Coding");
 const FONT_FILES: [&[u8]; 2] = [
@@ -246,7 +252,8 @@ impl Surface {
             GdipGraphicsClear(graphics.ptr, frame.colors.background);
             GdipSetSmoothingMode(graphics.ptr, SmoothingModeAntiAlias);
             GdipSetInterpolationMode(graphics.ptr, InterpolationModeHighQualityBicubic);
-            GdipSetTextRenderingHint(graphics.ptr, TEXT_HINT);
+            // ClearType needs an opaque background; this surface is transparent.
+            GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintAntiAliasGridFit);
             GdipScaleWorldTransform(graphics.ptr, scale, scale, MatrixOrderPrepend);
         }
         let height = frame.height as f32 / scale;
@@ -255,8 +262,8 @@ impl Surface {
         } else {
             12.0
         };
-        let regular = Text::new(font_size, FontStyleRegular)?;
-        let bold = Text::new(font_size, FontStyleBold)?;
+        let regular = Text::new(Face::Taskbar, font_size, FontStyleRegular)?;
+        let bold = Text::new(Face::Taskbar, font_size, FontStyleBold)?;
         let canvas = Canvas {
             graphics: graphics.ptr,
             scale,
@@ -430,10 +437,14 @@ struct Text {
 }
 
 impl Text {
-    fn new(size: f32, style: i32) -> Option<Self> {
+    fn new(face: Face, size: f32, style: i32) -> Option<Self> {
         let fonts = gdiplus()? as *mut GpFontCollection;
+        let (name, collection) = match face {
+            Face::Taskbar => (w!("Segoe UI"), null_mut()),
+            Face::Popup => (FONT_NAME, fonts),
+        };
         let family = Resource::new(GdipDeleteFontFamily, |out| unsafe {
-            GdipCreateFontFamilyFromName(FONT_NAME, fonts, out)
+            GdipCreateFontFamilyFromName(name, collection, out)
         })
         .or_else(|| {
             Resource::new(GdipDeleteFontFamily, |out| unsafe {

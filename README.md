@@ -196,4 +196,4 @@ GNOME 확장 앱의 제거 버튼은 사용하지 마세요. Claude 상태줄 �
 
 ## 글꼴
 
-Windows 작업 표시줄과 상세 팝업은 실행 파일에 넣은 NAVER D2Coding 1.3.2 글꼴로 그립니다. Windows에 따로 설치할 필요는 없습니다. D2Coding은 SIL Open Font License 1.1로 배포되며 라이선스 전문은 [src/windows/fonts/OFL.txt](src/windows/fonts/OFL.txt)에 있습니다.
+Windows 상세 팝업은 실행 파일에 넣은 NAVER D2Coding 1.3.2 글꼴로 그립니다. Windows에 따로 설치할 필요는 없습니다. 작업 표시줄은 작은 글자에서 선명한 Windows 기본 글꼴 `Segoe UI`를 사용합니다. D2Coding은 SIL Open Font License 1.1로 배포되며 라이선스 전문은 [src/windows/fonts/OFL.txt](src/windows/fonts/OFL.txt)에 있습니다.

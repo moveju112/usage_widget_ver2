@@ -574,7 +574,8 @@ fn graphics(dc: HDC, scale: f32) -> Option<Resource<GpGraphics>> {
     })?;
     unsafe {
         GdipSetSmoothingMode(graphics.ptr, SmoothingModeAntiAlias);
-        GdipSetTextRenderingHint(graphics.ptr, super::TEXT_HINT);
+        // The popup is opaque, so D2Coding gets the same ClearType text as native Windows UI.
+        GdipSetTextRenderingHint(graphics.ptr, TextRenderingHintClearTypeGridFit);
         GdipSetInterpolationMode(graphics.ptr, InterpolationModeHighQualityBicubic);
         GdipScaleWorldTransform(graphics.ptr, scale, scale, MatrixOrderPrepend);
     }
@@ -582,7 +583,7 @@ fn graphics(dc: HDC, scale: f32) -> Option<Resource<GpGraphics>> {
 }
 
 fn font(size: f32, weight: i32) -> Option<Text> {
-    Text::new(size, weight)
+    Text::new(super::Face::Popup, size, weight)
 }
 
 fn draw_button(item: &DRAWITEMSTRUCT, scale: f32) {
