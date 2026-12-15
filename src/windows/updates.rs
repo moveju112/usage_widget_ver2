@@ -12,11 +12,20 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
 const INITIAL_DELAY: Duration = Duration::from_secs(20);
 const LAUNCHER: &str = "AI_USAGE_TRAY_LAUNCHER";
+/// Marks a tray started by the updater's restart, for the taskbar widget log.
+pub(super) const RESTARTED: &str = "AI_USAGE_TRAY_RESTARTED";
+
+/// A tray restarted by its exiting predecessor is not started by the user, so Windows can deny
+/// it foreground rights; pass on this process's rights before starting the next one.
+fn share_foreground() {
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
 
 fn directory() -> PathBuf {
     windows_data().join("updates")
@@ -109,6 +118,7 @@ pub(super) fn start_selected() -> io::Result<bool> {
             {
                 break;
             }
+            share_foreground();
             let result = Command::new(binary)
                 .env(LAUNCHER, launcher()?)
                 .arg("start")
@@ -132,8 +142,10 @@ pub(super) fn start_selected() -> io::Result<bool> {
 }
 
 pub(super) fn restart() -> io::Result<()> {
+    share_foreground();
     Command::new(launcher()?)
         .env_remove(LAUNCHER)
+        .env(RESTARTED, "1")
         .arg("start")
         .spawn()?;
     Ok(())

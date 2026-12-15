@@ -7,9 +7,9 @@ mod view;
 use crate::{
     common::{Paths, atomic, json_file, now},
     monitor::{self, Event},
-    schedule::{Provider, config_dir, weekly},
+    schedule::{Provider, config_dir, state_dir, weekly},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     ffi::OsString,
@@ -30,8 +30,9 @@ use windows_sys::{
         },
         Graphics::Gdi::*,
         System::{
-            LibraryLoader::GetModuleHandleW, SystemInformation::GetSystemDirectoryW,
-            Threading::CreateMutexW,
+            LibraryLoader::GetModuleHandleW,
+            SystemInformation::GetSystemDirectoryW,
+            Threading::{CreateMutexW, GetCurrentProcessId},
         },
         UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -76,6 +77,7 @@ struct App {
     restart_ready: Option<mpsc::Receiver<()>>,
     editing: bool,
     display: view::Display,
+    trace: RefCell<WidgetTrace>,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -134,17 +136,18 @@ fn scale(window: HWND, value: i32) -> i32 {
     value * if dpi == 0 { 96 } else { dpi as i32 } / 96
 }
 
-fn taskbar_slot(window: HWND, app: &App) -> Option<(HWND, RECT)> {
+fn taskbar_slot(window: HWND, app: &App) -> Result<(HWND, RECT), &'static str> {
     let bar = unsafe { FindWindowW(w!("Shell_TrayWnd"), null()) };
-    let bounds = rect(bar)?;
-    let notify = rect(unsafe { FindWindowExW(bar, null_mut(), w!("TrayNotifyWnd"), null()) })?;
+    let bounds = rect(bar).ok_or("no_taskbar")?;
+    let notify = rect(unsafe { FindWindowExW(bar, null_mut(), w!("TrayNotifyWnd"), null()) })
+        .ok_or("no_notify_area")?;
     let monitor = unsafe { MonitorFromWindow(bar, MONITOR_DEFAULTTONULL) };
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
-        return None;
+        return Err("no_monitor");
     }
     let mut status = 0;
     if unsafe { SHQueryUserNotificationState(&mut status) } >= 0
@@ -153,7 +156,7 @@ fn taskbar_slot(window: HWND, app: &App) -> Option<(HWND, RECT)> {
             QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
         )
     {
-        return None;
+        return Err("fullscreen");
     }
     let bar_height = bounds.bottom - bounds.top;
     if bar_height < scale(bar, 22)
@@ -161,19 +164,24 @@ fn taskbar_slot(window: HWND, app: &App) -> Option<(HWND, RECT)> {
         || bounds.bottom > info.rcMonitor.bottom
         || bounds.right - bounds.left < bar_height
     {
-        return None;
+        return Err("taskbar_hidden_or_vertical");
     }
     let height = bar_height.min(scale(bar, 44));
     let dpi = unsafe { GetDpiForWindow(bar) };
     let now = now();
     let services = ["claude", "codex"].map(|key| view::PanelService::new(&app.state[key], now));
-    let width = app.panel.as_ref()?.update(
-        window,
-        services,
-        app.display.panel,
-        if dpi == 0 { 96 } else { dpi },
-        height,
-    )?;
+    let width = app
+        .panel
+        .as_ref()
+        .ok_or("no_renderer")?
+        .update(
+            window,
+            services,
+            app.display.panel,
+            if dpi == 0 { 96 } else { dpi },
+            height,
+        )
+        .ok_or("draw_failed")?;
     let right = notify.left - scale(bar, 8);
     let left = if app.display.left {
         bounds.left + scale(bar, 54)
@@ -182,9 +190,9 @@ fn taskbar_slot(window: HWND, app: &App) -> Option<(HWND, RECT)> {
     };
     let top = bounds.top + (bar_height - height) / 2;
     if left < bounds.left || left + width > right {
-        return None;
+        return Err("no_room");
     }
-    Some((
+    Ok((
         bar,
         RECT {
             left,
@@ -195,26 +203,79 @@ fn taskbar_slot(window: HWND, app: &App) -> Option<(HWND, RECT)> {
     ))
 }
 
-fn position_widget(window: HWND, app: &App) {
-    let Some((bar, slot)) = app.widget.then(|| taskbar_slot(window, app)).flatten() else {
-        if unsafe { IsWindowVisible(window) } != 0 {
-            unsafe { ShowWindow(window, SW_HIDE) };
+const WIDGET_LOG: &str = "taskbar-widget-log.json";
+
+/// What the taskbar widget did last, so the diagnostic log records changes, not every tick.
+#[derive(Default)]
+struct WidgetTrace {
+    last: &'static str,
+    raises: u32,
+}
+
+fn widget_log(row: Value) {
+    let path = state_dir().join(WIDGET_LOG);
+    if let Err(err) = weekly::update_log(&path, now(), Some(row)) {
+        eprintln!("작업 표시줄 위젯 로그 기록 실패: {}", err.kind());
+    }
+}
+
+fn foreground() -> Value {
+    let window = unsafe { GetForegroundWindow() };
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut process) };
+    let mut class = [0u16; 128];
+    let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) }.max(0);
+    json!({
+        "own": process == unsafe { GetCurrentProcessId() },
+        "class": String::from_utf16_lossy(&class[..len as usize]),
+    })
+}
+
+fn above(bar: HWND, window: HWND) -> bool {
+    let mut above = unsafe { GetWindow(bar, GW_HWNDPREV) };
+    while !above.is_null() {
+        if above == window {
+            return true;
         }
-        return;
+        above = unsafe { GetWindow(above, GW_HWNDPREV) };
+    }
+    false
+}
+
+fn position_widget(window: HWND, app: &App) {
+    let found = if app.widget {
+        taskbar_slot(window, app)
+    } else {
+        Err("disabled")
+    };
+    let visible = unsafe { IsWindowVisible(window) } != 0;
+    let (bar, slot) = match found {
+        Ok(found) => found,
+        Err(reason) => {
+            if visible {
+                unsafe { ShowWindow(window, SW_HIDE) };
+            }
+            let mut trace = app.trace.borrow_mut();
+            if trace.last != reason {
+                trace.last = reason;
+                widget_log(json!({"event": "hidden", "reason": reason}));
+            }
+            return;
+        }
     };
     let in_place = rect(window).is_some_and(|r| {
         (r.left, r.top, r.right, r.bottom) == (slot.left, slot.top, slot.right, slot.bottom)
     });
-    if in_place && unsafe { IsWindowVisible(window) } != 0 {
-        let mut above = unsafe { GetWindow(bar, GW_HWNDPREV) };
-        while !above.is_null() {
-            if above == window {
-                return;
-            }
-            above = unsafe { GetWindow(above, GW_HWNDPREV) };
+    if in_place && visible && above(bar, window) {
+        let mut trace = app.trace.borrow_mut();
+        trace.raises = 0;
+        if trace.last != "shown" {
+            trace.last = "shown";
+            widget_log(json!({"event": "shown"}));
         }
+        return;
     }
-    unsafe {
+    let placed = unsafe {
         SetWindowPos(
             window,
             HWND_TOPMOST,
@@ -223,7 +284,38 @@ fn position_widget(window: HWND, app: &App) {
             slot.right - slot.left,
             slot.bottom - slot.top,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        )
+    } != 0;
+    let error = if placed { 0 } else { unsafe { GetLastError() } };
+    let mut raised = above(bar, window);
+    // A window that is already topmost is not moved within the topmost band by HWND_TOPMOST
+    // alone; dropping and restoring topmost re-inserts it above the taskbar.
+    let reinserted = !raised && in_place && visible;
+    if reinserted {
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        unsafe {
+            SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
+        }
+        raised = above(bar, window);
+    }
+    let mut trace = app.trace.borrow_mut();
+    trace.raises += 1;
+    trace.last = "raise";
+    // Log the first attempt and then about once a minute while the widget stays covered.
+    if trace.raises == 1 || trace.raises.is_multiple_of(120) {
+        widget_log(json!({
+            "event": "raise",
+            "attempt": trace.raises,
+            "wasVisible": visible,
+            "wasInPlace": in_place,
+            "placed": placed,
+            "error": error,
+            "reinserted": reinserted,
+            "above": raised,
+            "visible": unsafe { IsWindowVisible(window) } != 0,
+            "foreground": foreground(),
+        }));
     }
 }
 
@@ -751,7 +843,13 @@ fn show(paths: Paths) -> io::Result<bool> {
         display: view::Display::load(
             &json_file(&config_dir().join("display.json")).unwrap_or_default(),
         ),
+        trace: RefCell::default(),
     });
+    widget_log(json!({
+        "event": "start",
+        "version": updates::VERSION,
+        "restarted": std::env::var_os(updates::RESTARTED).is_some(),
+    }));
     unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, (&raw const app) as isize) };
     if unsafe { SetTimer(window, 1, 500, None) } == 0 {
         let err = io::Error::last_os_error();

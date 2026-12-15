@@ -43,6 +43,8 @@ Codex 7일 사용률이 양수에서 0%로 초기화되면 모델을 한 번 호
 - Windows에서는 `%LOCALAPPDATA%\ai-usage-tray\state\`에 저장합니다.
 - Linux에서는 `$XDG_STATE_HOME/ai-usage-tray/`에 저장합니다. 기본 위치는 `~/.local/state/ai-usage-tray/`입니다.
 
+Windows 작업 표시줄 위젯이 보이지 않을 때를 진단할 수 있도록, 위젯을 숨긴 이유와 작업 표시줄 위로 올리려 한 시도를 `%LOCALAPPDATA%\ai-usage-tray\state\taskbar-widget-log.json`에 7일간 기록합니다.
+
 ## Windows·Linux·VM 사용량 허브
 
 상시 켜져 있는 Windows 또는 Linux 기기를 허브로 쓸 수 있습니다. 트레이가 없는 VM도 참여할 수 있습니다. 허브 기기의 트레이는 따로 연결하지 않아도 자기 사용량을 허브에 함께 올리고, 트레이 설정에 `이 기기가 허브`로 표시됩니다. 허브는 Claude·Codex의 기간별 사용량과 모델별 한도를 보관합니다. 같은 계정의 값은 기간별로 최신 관측값을 사용합니다. 연결이 끊기면 트레이에서 마지막 동기화 값과 시간을 볼 수 있습니다.

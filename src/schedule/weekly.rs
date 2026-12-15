@@ -15,7 +15,8 @@ const MAX_AGE: f64 = 15.0 * 60.0;
 pub const LOG: &str = "codex-weekly-wake-log.json";
 const RETENTION: f64 = 7.0 * 86400.0;
 
-fn update_log(path: &Path, at: f64, event: Option<Value>) -> io::Result<()> {
+/// Appends an event to a JSON log and drops entries older than seven days.
+pub(crate) fn update_log(path: &Path, at: f64, event: Option<Value>) -> io::Result<()> {
     if event.is_none() && !path.try_exists()? {
         return Ok(());
     }
