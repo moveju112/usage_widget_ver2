@@ -7,13 +7,15 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{ChildStdin, ChildStdout, Command},
     sync::atomic::AtomicBool,
     time::Duration,
 };
 
+mod hosts;
 mod https;
 mod pairing;
+pub use hosts::hosts;
 pub use https::{invite, listen, revoke};
 pub use pairing::{register, setup};
 
@@ -537,13 +539,17 @@ impl Endpoint {
 }
 
 fn request_json(cmd: Command, request: Value, cancel: &AtomicBool) -> Value {
-    cli::run(cmd, cancel, DEADLINE, "허브", move |mut input, output| {
+    cli::run(cmd, cancel, DEADLINE, "허브", send_json(request))
+}
+
+fn send_json(request: Value) -> impl FnOnce(ChildStdin, ChildStdout) -> Value + Send + 'static {
+    move |mut input, output| {
         if serde_json::to_writer(&mut input, &request).is_err() || input.write_all(b"\n").is_err() {
             return Value::Null;
         }
         drop(input);
         read_line(output).unwrap_or_default()
-    })
+    }
 }
 
 fn normalize_reply(reply: &Value, expected_device: &str) -> Option<Value> {

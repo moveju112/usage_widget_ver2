@@ -62,6 +62,7 @@ fn run() -> io::Result<()> {
         "hub-disconnect" => hub::disconnect(),
         "hub-setup" => publish(&hub::setup(&hub::read_setup()?, &AtomicBool::new(false))?),
         "hub-register" => hub::register(),
+        "hub-hosts" => publish(&json!(hub::hosts())),
         "hub-runner" => match env::args().nth(2).as_deref() {
             Some("on") => hub::request_runner(true),
             Some("off") => hub::request_runner(false),

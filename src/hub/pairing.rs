@@ -1,5 +1,5 @@
 use super::*;
-use std::process::Stdio;
+use std::{io::Seek, process::Stdio};
 
 pub(super) fn openssh(tool: &str) -> io::Result<Command> {
     #[cfg(unix)]
@@ -11,6 +11,80 @@ pub(super) fn openssh(tool: &str) -> io::Result<Command> {
 }
 
 const REGISTER_COMMAND: &str = "ai-usage-tray hub-register || .local/share/gnome-shell/extensions/ai-usage-tray@local/ai-usage-tray hub-register";
+
+// What ssh reports when it ends with 255, and what to do about it. "{}" is the address.
+// A changed host key also reports a failed verification, so it comes first.
+const SSH_ERRORS: [(&[&str], &str); 7] = [
+    (
+        &["REMOTE HOST IDENTIFICATION HAS CHANGED"],
+        "허브의 호스트 키가 전에 확인한 것과 달라. 허브를 다시 설치한 게 아니면 연결하지 마. 다시 설치했다면 known_hosts에서 이전 키를 지우고 새 지문을 확인해.",
+    ),
+    (
+        &["Host key verification failed", "host key is known for"],
+        "허브의 호스트 키를 아직 확인하지 않았어. 터미널에서 ssh {} 로 한 번 접속해 지문을 확인하고 다시 연결해.",
+    ),
+    (
+        &["Permission denied (", "Too many authentication failures"],
+        "허브가 이 기기의 SSH 로그인 키를 받아들이지 않았어. 터미널에서 ssh {} 로 비밀번호 없이 로그인되는지 확인해. 암호를 설정한 키는 SSH 에이전트에 먼저 등록해.",
+    ),
+    (
+        &["Could not resolve hostname"],
+        "{} 주소를 찾을 수 없어. 주소나 SSH 설정의 호스트 이름을 확인해.",
+    ),
+    (
+        &["Connection refused"],
+        "허브가 SSH 접속을 거부했어. SSH 서버가 켜져 있는지 확인해. 포트가 22가 아니면 ~/.ssh/config에 호스트와 포트를 등록해.",
+    ),
+    (
+        &["timed out", "No route to host", "Network is unreachable"],
+        "허브에 연결되지 않아. 허브가 켜져 있는지, 주소와 네트워크를 확인해.",
+    ),
+    (
+        &[
+            "Bad configuration option",
+            "Bad owner or permissions",
+            "terminating, ",
+        ],
+        "SSH 설정 파일에 오류가 있어. ~/.ssh/config의 내용과 파일 권한을 확인해.",
+    ),
+];
+
+fn registration_error(host: &str, reply: &Value, code: Option<i32>, errors: &str) -> String {
+    let line = |text: &str| -> String {
+        let text = text.trim().chars().filter(|c| !c.is_control());
+        text.take(200).collect()
+    };
+    if let Some(error) = reply["error"].as_str() {
+        return format!("허브에서 이 기기를 등록하지 못했어. {}", line(error));
+    }
+    let message = match (reply["status"].as_str(), code) {
+        (Some("timeout"), _) => {
+            return "허브가 제시간에 응답하지 않았어. 허브가 켜져 있는지, 주소와 네트워크를 확인해."
+                .into();
+        }
+        (Some("error"), None) => {
+            return "SSH를 실행할 수 없어. OpenSSH 클라이언트가 설치돼 있는지 확인해.".into();
+        }
+        (_, Some(255)) => {
+            if let Some((_, message)) = SSH_ERRORS
+                .iter()
+                .find(|(signs, _)| signs.iter().any(|sign| errors.contains(sign)))
+            {
+                return message.replace("{}", host);
+            }
+            "SSH로 허브에 접속할 수 없어."
+        }
+        _ => {
+            "허브에 접속했지만 ai-usage-tray로 등록하지 못했어. 허브에 최신 버전을 설치했는지 확인해."
+        }
+    };
+    let detail = errors.lines().map(line).rfind(|text| !text.is_empty());
+    [Some(message.to_owned()), detail]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 fn ssh_config(host: &str, runner: bool, dir: &Path, cancel: &AtomicBool) -> io::Result<Value> {
     if !relay::valid_host(host) {
@@ -59,15 +133,25 @@ fn ssh_config(host: &str, runner: bool, dir: &Path, cancel: &AtomicBool) -> io::
         REGISTER_COMMAND,
     ]);
     let device = hash(&public);
-    let reply = request_json(
+    let mut errors = tempfile::tempfile()?;
+    let (reply, code) = cli::run_reporting(
         ssh,
-        json!({"version":1,"publicKey":public,"runner":runner}),
+        errors.try_clone()?.into(),
         cancel,
+        DEADLINE,
+        "허브",
+        send_json(json!({"version":1,"publicKey":public,"runner":runner})),
     );
     if reply["device"] != device {
-        return Err(io::Error::other(
-            "SSH 등록에 실패했어. 허브 로그인 키와 호스트 키를 확인하고, 허브에서 ai-usage-tray를 실행할 수 있는지 확인해.",
-        ));
+        let mut text = Vec::new();
+        errors.rewind()?;
+        errors.take(MAX_PACKET).read_to_end(&mut text)?;
+        return Err(io::Error::other(registration_error(
+            &host,
+            &reply,
+            code,
+            &String::from_utf8_lossy(&text),
+        )));
     }
     Ok(json!({"version":1,"transport":"ssh","host":host,"key":key,"device":device}))
 }
@@ -93,9 +177,12 @@ pub fn setup(request: &Value, cancel: &AtomicBool) -> io::Result<Value> {
     let endpoint = Endpoint::from_config(&config).ok_or_else(invalid)?;
     let hello = json!({"version":1,"providers":{}});
     if endpoint.request(hello, cancel).is_none() {
-        return Err(io::Error::other(
-            "등록한 기기로 허브에 연결할 수 없어. 허브 설정을 확인해.",
-        ));
+        return Err(io::Error::other(match endpoint.transport {
+            Transport::Ssh { .. } => {
+                "허브에 등록했지만 등록한 키로 접속할 수 없어. 허브의 SSH 서버가 다른 AuthorizedKeysFile을 쓰는지 확인해."
+            }
+            _ => "등록한 기기로 허브에 연결할 수 없어. 허브 설정을 확인해.",
+        }));
     }
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(io::Error::other("허브 연결이 취소됐어."));
@@ -104,7 +191,14 @@ pub fn setup(request: &Value, cancel: &AtomicBool) -> io::Result<Value> {
     Ok(json!({"version":1,"device":endpoint.device}))
 }
 
+// The device shows why the hub refused it, which the shell's own output would bury.
 pub fn register() -> io::Result<()> {
+    add_device().inspect_err(|err| {
+        let _ = crate::publish(&json!({"version":1,"error":err.to_string()}));
+    })
+}
+
+fn add_device() -> io::Result<()> {
     let input = read_line(io::stdin().lock())?;
     let (device, line) = key_entry(&input)?;
     let dir = state_folder();

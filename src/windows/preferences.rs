@@ -32,6 +32,8 @@ const WIDTH: i32 = 285;
 enum Input {
     Text(String),
     Secret(String),
+    // An address to type or pick from these names. It is read back as text.
+    Host(Vec<String>),
     Check(bool),
 }
 
@@ -125,6 +127,28 @@ fn populate(window: HWND, form: &Form<'_>) -> io::Result<()> {
                     id,
                     [142, top, WIDTH - 10, top + 15],
                 )?;
+            }
+            Input::Host(names) => {
+                control(
+                    window,
+                    w!("STATIC"),
+                    label,
+                    0,
+                    0,
+                    [10, top + 3, 139, top + 22],
+                )?;
+                // The height includes the opened list.
+                let list = control(
+                    window,
+                    w!("COMBOBOX"),
+                    "",
+                    WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32,
+                    id,
+                    [142, top, WIDTH - 10, top + 120],
+                )?;
+                for name in names {
+                    unsafe { SendMessageW(list, CB_ADDSTRING, 0, wide(name).as_ptr() as isize) };
+                }
             }
             Input::Check(checked) => {
                 control(
@@ -225,7 +249,7 @@ unsafe extern "system" fn dialog(window: HWND, msg: u32, param: WPARAM, context:
                 Input::Check(_) => {
                     Input::Check(unsafe { SendDlgItemMessageW(window, id, BM_GETCHECK, 0, 0) } == 1)
                 }
-                Input::Text(_) | Input::Secret(_) => {
+                Input::Text(_) | Input::Secret(_) | Input::Host(_) => {
                     let child = unsafe { GetDlgItem(window, id) };
                     let len = unsafe { GetWindowTextLengthW(child) } as usize;
                     let mut value = vec![0; len + 1];
@@ -342,7 +366,7 @@ fn show(owner: HWND, title: &str, mut form: Form<'_>) -> io::Result<bool> {
     form.error.map_or(Ok(result == 1), Err)
 }
 
-pub(super) fn hub(owner: HWND, https: bool) -> io::Result<bool> {
+pub(super) fn hub(owner: HWND, https: bool, hosts: Vec<String>) -> io::Result<bool> {
     let (title, fields) = if https {
         (
             "HTTPS 허브 연결",
@@ -354,7 +378,14 @@ pub(super) fn hub(owner: HWND, https: bool) -> io::Result<bool> {
     } else {
         (
             "SSH 허브 연결",
-            vec![("SSH 주소 (계정@호스트)", Input::Text(String::new()))],
+            vec![(
+                "SSH 주소 (계정@호스트)",
+                if hosts.is_empty() {
+                    Input::Text(String::new())
+                } else {
+                    Input::Host(hosts)
+                },
+            )],
         )
     };
     show(
@@ -519,6 +550,14 @@ mod tests {
                             let next = unsafe { GetDlgItem(dialog, FIELD_ID + 1) };
                             let style = unsafe { GetWindowLongW(next, GWL_STYLE) };
                             let positioned = unsafe { GetWindowRect(button, &mut bounds) != 0 };
+                            if !https {
+                                let mut text = [0; 16];
+                                let size = unsafe {
+                                    SendMessageW(address, CB_SETCURSEL, 1, 0);
+                                    GetDlgItemTextW(dialog, FIELD_ID, text.as_mut_ptr(), 16)
+                                } as usize;
+                                assert_eq!(String::from_utf16_lossy(&text[..size]), "second-pc");
+                            }
                             unsafe { PostMessageW(dialog, WM_CLOSE, 0, 0) };
                             assert!(!address.is_null() && next.is_null() != https);
                             assert!(
@@ -539,7 +578,8 @@ mod tests {
                     thread::sleep(Duration::from_millis(10));
                 }
             });
-            let result = hub(std::ptr::null_mut(), https);
+            let hosts = vec!["first-pc".into(), "second-pc".into()];
+            let result = hub(std::ptr::null_mut(), https, hosts);
             inspect.join().unwrap();
             assert!(!result.unwrap());
         }

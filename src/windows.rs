@@ -117,12 +117,37 @@ fn tray_data(window: HWND) -> NOTIFYICONDATAW {
     data
 }
 
+/// The app icon that build.rs embeds, at the taskbar's small icon size.
+fn tray_icon(window: HWND) -> HICON {
+    unsafe {
+        let dpi = GetDpiForWindow(window).max(96);
+        LoadImageW(
+            GetModuleHandleW(null()),
+            1 as _,
+            IMAGE_ICON,
+            GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+            GetSystemMetricsForDpi(SM_CYSMICON, dpi),
+            LR_DEFAULTCOLOR,
+        )
+    }
+}
+
 fn register_tray(window: HWND) -> bool {
     let mut data = tray_data(window);
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = TRAY_MESSAGE;
-    data.hIcon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
-    if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
+    data.hIcon = tray_icon(window);
+    if data.hIcon.is_null() {
+        return false;
+    }
+    // TaskbarCreated also arrives when the display scale changes, while the icon still exists.
+    let registered = unsafe {
+        let registered =
+            Shell_NotifyIconW(NIM_ADD, &data) != 0 || Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
+        DestroyIcon(data.hIcon);
+        registered
+    };
+    if !registered {
         return false;
     }
     data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -612,12 +637,15 @@ fn handle_menu(window: HWND, app: &RefCell<App>, mut point: POINT) {
             });
             Ok(())
         }
-        ACTION_HUB_SSH | ACTION_HUB_HTTPS => preferences::hub(window, action == ACTION_HUB_HTTPS)
-            .map(|connected| {
-                if connected {
-                    app.borrow_mut().restart = true;
-                }
-            }),
+        ACTION_HUB_SSH | ACTION_HUB_HTTPS => {
+            preferences::hub(window, action == ACTION_HUB_HTTPS, crate::hub::hosts()).map(
+                |connected| {
+                    if connected {
+                        app.borrow_mut().restart = true;
+                    }
+                },
+            )
+        }
         ACTION_POSITION..=LAST_DISPLAY_ACTION => {
             let mut display = info.display;
             if action < ACTION_PANEL {

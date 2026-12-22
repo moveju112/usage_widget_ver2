@@ -7,15 +7,16 @@ import {panelStyles, detailStyles} from './display.js';
 
 import {actionPath, openScheduleWindow} from './settings.js';
 
-// Runs a collector command and reports its error text, or null on success.
+// Runs a collector command and reports its error text, or null and its output on success.
 function runTool(executable, args, input, finish) {
     try {
-        const flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE;
+        const flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE;
         const process = Gio.Subprocess.new([executable, ...args], flags);
         process.communicate_utf8_async(input, null, (child, result) => {
             try {
-                const [, , error] = child.communicate_utf8_finish(result);
-                finish(child.get_successful() ? null : (error?.trim() || '허브 요청을 처리할 수 없어.'));
+                const [, output, error] = child.communicate_utf8_finish(result);
+                if (child.get_successful()) finish(null, output);
+                else finish(error?.trim() || '허브 요청을 처리할 수 없어.');
             } catch (_) { finish('허브 요청을 처리할 수 없어.'); }
         });
     } catch (_) { finish('허브 연결 프로그램을 실행할 수 없어.'); }
@@ -36,15 +37,38 @@ function hubState(actions) {
     }
 }
 
+// Fills the address with a name saved in the SSH settings. The button stays hidden without any.
+function addHostPicker(executable, address, update) {
+    const list = new Gtk.ListBox({selection_mode: Gtk.SelectionMode.NONE, css_classes: ['navigation-sidebar']});
+    const popover = new Gtk.Popover({child: new Gtk.ScrolledWindow({child: list, max_content_height: 320,
+        hscrollbar_policy: Gtk.PolicyType.NEVER, propagate_natural_width: true, propagate_natural_height: true})});
+    const picker = new Gtk.MenuButton({icon_name: 'pan-down-symbolic', valign: Gtk.Align.CENTER, popover,
+        css_classes: ['flat'], tooltip_text: 'SSH 설정의 호스트 선택', visible: false});
+    address.add_suffix(picker);
+    list.connect('row-activated', (_list, row) => {
+        address.text = row.child.label;
+        popover.popdown();
+    });
+    const names = [];
+    runTool(executable, ['hub-hosts'], '', (error, output) => {
+        try {
+            if (!error) names.push(...JSON.parse(output));
+        } catch (_) { /* The address can still be typed. */ }
+        for (const label of names) list.append(new Gtk.Label({label, xalign: 0}));
+        update();
+    });
+    return shown => { picker.visible = shown && names.length > 0; };
+}
+
 function addHubConnection(page, executable, actions) {
     const group = new Adw.PreferencesGroup({title: '허브 연결'});
     const method = new Adw.ComboRow({title: '연결 방식', model: Gtk.StringList.new(['SSH', 'HTTPS'])});
     const address = new Adw.EntryRow({title: 'SSH 주소 (계정@호스트)'});
     const code = new Adw.PasswordEntryRow({title: '초대 코드', visible: false});
-    const row = new Adw.ActionRow({title: '허브에 연결'});
+    const row = new Adw.ActionRow({title: '허브에 연결', use_markup: false});
     const connect = new Gtk.Button({label: '연결', valign: Gtk.Align.CENTER, sensitive: false});
     row.add_suffix(connect);
-    const connected = new Adw.ActionRow({title: '연결됨', visible: false});
+    const connected = new Adw.ActionRow({title: '연결됨', visible: false, use_markup: false});
     const disconnect = new Gtk.Button({label: '연결 해제', valign: Gtk.Align.CENTER});
     connected.add_suffix(disconnect);
     const form = [method, address, code, row];
@@ -54,10 +78,13 @@ function addHubConnection(page, executable, actions) {
     const addresses = ['', ''];
     let previous = 0;
     let busy = false;
+    let showHosts = () => {};
     const update = () => {
         connect.sensitive = !busy && Boolean(address.text.trim()) && (!method.selected || Boolean(code.text.trim()));
         disconnect.sensitive = !busy;
+        showHosts(!method.selected);
     };
+    showHosts = addHostPicker(executable, address, update);
     method.connect('notify::selected', () => {
         addresses[previous] = address.text;
         previous = method.selected;

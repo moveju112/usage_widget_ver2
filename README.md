@@ -58,7 +58,7 @@ Windows 작업 표시줄 위젯이 보이지 않을 때를 진단할 수 있도�
 | SSH | `tray@hub.example.com` 또는 SSH 설정의 호스트 별칭 | OpenSSH 서버, 허브 계정의 `PATH` 또는 GNOME 기본 설치 위치의 `ai-usage-tray` |
 | HTTPS | `https://hub.example.com`, 초대 코드 | `hub-http` 실행, 도메인과 신뢰된 TLS 인증서가 있는 리버스 프록시 |
 
-**SSH 연결** 전에 기존 SSH 로그인 키 또는 에이전트로 허브에 접속하고 호스트 키를 확인하세요. `연결`을 누르면 앱이 동기화 전용 키를 생성하고 허브에서 제한된 키로 등록합니다. Windows OpenSSH 허브는 기본 셸이 `cmd.exe`여야 합니다. 사용자 지정 `AuthorizedKeysFile`을 쓰는 허브는 아래 수동 등록을 사용하세요.
+**SSH 연결** 전에 기존 SSH 로그인 키 또는 에이전트로 허브에 접속하고 호스트 키를 확인하세요. `연결`을 누르면 앱이 동기화 전용 키를 생성하고 허브에서 제한된 키로 등록합니다. Windows OpenSSH 허브는 기본 셸이 `cmd.exe`여야 합니다. `~/.ssh/config`에 저장한 호스트는 주소 칸의 목록에서 고를 수 있습니다. 포트가 22가 아니면 그 파일에 호스트와 포트를 등록하세요. 사용자 지정 `AuthorizedKeysFile`을 쓰는 허브는 아래 수동 등록을 사용하세요.
 
 **HTTPS 연결**을 받으려면 허브 계정에서 `ai-usage-tray hub-http`를 계속 실행하세요. 기본 포트는 `127.0.0.1:8787`입니다. 같은 기기의 HTTPS 리버스 프록시를 이 주소로 연결하세요. [Caddy 설정 예시](https://caddyserver.com/docs/quick-starts/reverse-proxy#https-from-client-to-proxy)
 

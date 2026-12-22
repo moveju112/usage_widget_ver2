@@ -1944,3 +1944,70 @@ fn hub_corrects_observation_times_from_a_device_with_a_wrong_clock() {
         assert!((row["received"].as_f64().unwrap() - now()).abs() < 5.0);
     }
 }
+
+#[test]
+fn ssh_hub_setup_explains_why_the_connection_failed() {
+    let device = User::new();
+    let setup = |script: &str| {
+        device.fake("ssh", script);
+        let result = input(
+            device.command(BIN).arg("hub-setup"),
+            br#"{"transport":"ssh","address":"tray@hub"}"#,
+        );
+        assert!(!result.status.success());
+        String::from_utf8(result.stderr).unwrap()
+    };
+    for (error, expected) in [
+        (
+            "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.",
+            "전에 확인한 것과 달라",
+        ),
+        (
+            "No ED25519 host key is known for hub and you have requested strict checking.\nHost key verification failed.",
+            "ssh tray@hub 로 한 번 접속해 지문을 확인",
+        ),
+        (
+            "tray@hub: Permission denied (publickey).",
+            "로그인 키를 받아들이지 않았어",
+        ),
+        (
+            "ssh: Could not resolve hostname hub: Name or service not known",
+            "tray@hub 주소를 찾을 수 없어",
+        ),
+        (
+            "ssh: connect to host hub port 22: Connection refused",
+            "접속을 거부했어",
+        ),
+        (
+            "ssh: connect to host hub port 22: Connection timed out",
+            "허브에 연결되지 않아",
+        ),
+        (
+            "/home/x/.ssh/config: line 3: Bad configuration option: prot",
+            "SSH 설정 파일에 오류",
+        ),
+        (
+            "kex_exchange_identification: read: reset",
+            "접속할 수 없어.\nkex_exchange_identification: read: reset",
+        ),
+    ] {
+        let message = setup(&format!("cat >&2 <<'END'\n{error}\nEND\nexit 255"));
+        assert!(message.contains(expected), "{error}: {message}");
+    }
+    let missing = setup("cat > /dev/null; echo 'sh: ai-usage-tray: not found' >&2; exit 127");
+    assert!(
+        missing.contains("접속했지만 ai-usage-tray로 등록하지 못했어"),
+        "{missing}"
+    );
+
+    // The hub names its own reason even though the shell then tries another location.
+    let hub = User::new();
+    fs::create_dir_all(hub.path("home/.ssh")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", hub.path("home/.ssh/authorized_keys")).unwrap();
+    let refused = setup(&format!(
+        "HOME='{}' '{BIN}' hub-register || nowhere hub-register",
+        hub.path("home").display()
+    ));
+    assert!(refused.contains("등록하지 못했어. 허브 설정"), "{refused}");
+    assert!(!device.path("home/.config/ai-usage-tray/hub.json").exists());
+}

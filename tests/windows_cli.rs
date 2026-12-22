@@ -8,9 +8,11 @@ use std::{
     os::windows::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
+    ptr::null_mut,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::tempdir;
+use windows_sys::Win32::UI::Shell::ExtractIconExW;
 
 const BIN: &str = env!("CARGO_BIN_EXE_ai-usage-tray");
 
@@ -41,6 +43,13 @@ fn send_json(command: &mut Command, data: &Value) -> std::process::Output {
         .write_all(data.to_string().as_bytes())
         .unwrap();
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn windows_executable_carries_the_app_icon() {
+    let path: Vec<u16> = BIN.encode_utf16().chain([0]).collect();
+    let icons = unsafe { ExtractIconExW(path.as_ptr(), -1, null_mut(), null_mut(), 0) };
+    assert_eq!(icons, 1);
 }
 
 #[test]

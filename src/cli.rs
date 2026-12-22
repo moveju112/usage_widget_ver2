@@ -30,27 +30,39 @@ pub fn command(paths: &Paths, name: &str) -> Option<Command> {
 }
 
 pub fn run(
-    mut cmd: Command,
+    cmd: Command,
     cancel: &AtomicBool,
     timeout: Duration,
     source: &'static str,
     exchange: impl FnOnce(ChildStdin, ChildStdout) -> Value + Send + 'static,
 ) -> Value {
+    run_reporting(cmd, Stdio::null(), cancel, timeout, source, exchange).0
+}
+
+/// Like [`run`], with the command's errors sent to `errors` and its exit code when it ended by itself.
+pub fn run_reporting(
+    mut cmd: Command,
+    errors: Stdio,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    source: &'static str,
+    exchange: impl FnOnce(ChildStdin, ChildStdout) -> Value + Send + 'static,
+) -> (Value, Option<i32>) {
     if cancel.load(Ordering::Relaxed) {
-        return empty(source, "timeout");
+        return (empty(source, "timeout"), None);
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(errors);
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(windows)]
     let Ok((mut child, job)) = windows::spawn(cmd) else {
-        return empty(source, "error");
+        return (empty(source, "error"), None);
     };
     #[cfg(unix)]
     let Ok(mut child) = cmd.spawn() else {
-        return empty(source, "error");
+        return (empty(source, "error"), None);
     };
     let input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
@@ -76,9 +88,9 @@ pub fn run(
     if result["status"] != "timeout" {
         let until = Instant::now() + Duration::from_millis(300);
         while Instant::now() < until {
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if let Ok(Some(status)) = child.try_wait() {
                 let _ = io_job.join();
-                return result;
+                return (result, status.code());
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -89,7 +101,7 @@ pub fn run(
     stop_group(&child, &io_job);
     let _ = child.wait();
     let _ = io_job.join();
-    result
+    (result, None)
 }
 
 #[cfg(unix)]

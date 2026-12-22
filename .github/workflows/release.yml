@@ -10,7 +10,7 @@ on:
         type: string
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-  RUSTUP_TOOLCHAIN: 1.93.0
+  RUSTUP_TOOLCHAIN: 1.100.1
 permissions:
   contents: read
 concurrency:
