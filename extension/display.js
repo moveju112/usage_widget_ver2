@@ -71,3 +71,9 @@ export function inlineAmounts(view) {
     return panelPeriods.map(minutes => reading(view, minutes).value)
         .filter(value => value !== null).map(percent);
 }
+
+// Index of the [start, end] span that holds a position, or the closest one when it falls in a gap.
+export function spanAt(spans, position) {
+    const gaps = spans.map(([start, end]) => Math.max(start - position, position - end, 0));
+    return gaps.indexOf(Math.min(...gaps));
+}

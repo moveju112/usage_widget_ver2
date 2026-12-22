@@ -1,3 +1,4 @@
+mod launch;
 mod panel;
 mod preferences;
 pub(crate) mod startup;
@@ -39,6 +40,8 @@ use windows_sys::{
     w,
 };
 
+/// Service order in the widget. Each name is also the URI scheme its desktop app registers.
+const SERVICES: [&str; 2] = ["claude", "codex"];
 const TITLE: *const u16 = w!("AI Usage Tray");
 const CLASS: *const u16 = w!("AIUsageTrayWidget");
 const TRAY_MESSAGE: u32 = WM_APP + 1;
@@ -169,7 +172,7 @@ fn taskbar_slot(window: HWND, app: &App) -> Result<(HWND, RECT), &'static str> {
     let height = bar_height.min(scale(bar, 44));
     let dpi = unsafe { GetDpiForWindow(bar) };
     let now = now();
-    let services = ["claude", "codex"].map(|key| view::PanelService::new(&app.state[key], now));
+    let services = SERVICES.map(|key| view::PanelService::new(&app.state[key], now));
     let width = app
         .panel
         .as_ref()
@@ -755,16 +758,24 @@ unsafe extern "system" fn window_proc(
             _ => {}
         },
         WM_LBUTTONUP | WM_RBUTTONUP => {
+            // Starting an app can dispatch messages, so no borrow may be held then.
+            let service = (message == WM_LBUTTONUP)
+                .then(|| {
+                    app.borrow()
+                        .panel
+                        .as_ref()?
+                        .service_at(point(lparam as usize).x)
+                })
+                .flatten();
+            if service.is_some_and(|index| launch::open(SERVICES[index])) {
+                if let Some(popup) = &app.borrow().popup {
+                    popup.hide();
+                }
+                return 0;
+            }
             let mut cursor = POINT::default();
             if unsafe { GetCursorPos(&mut cursor) } != 0 {
-                if message == WM_LBUTTONUP {
-                    open_details(window, app, cursor, false, false);
-                } else {
-                    if let Some(popup) = &app.borrow().popup {
-                        popup.hide();
-                    }
-                    handle_menu(window, app, cursor);
-                }
+                open_details(window, app, cursor, false, false);
             }
         }
         WM_DESTROY => unsafe {

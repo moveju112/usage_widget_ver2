@@ -1,16 +1,18 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {modelReadings, modelText, panelPeriods, periodLabel, present, reading} from './display.js';
+import {modelReadings, modelText, panelPeriods, periodLabel, present, reading, spanAt} from './display.js';
 import {box, label, localTime, modelNote, panelService, setBoxVertical, usageCards, usageMeters, usageTable} from './usageView.js';
 
 import {Updates} from './updates.js';
 import {actionPath, textState} from './settings.js';
 
+// Each key is also the URI scheme the service's desktop app registers.
 const names = [['claude', 'Claude'], ['codex', 'Codex']];
 
 function spacer() {
@@ -40,6 +42,8 @@ export class Panel {
         this._button = new PanelMenu.Button(0.5, 'AI Usage Tray');
         this._strip = box(false, 'aut-panel');
         this._button.add_child(this._strip);
+        // Captured, because the button itself toggles its menu for every mouse button.
+        this._button.connect('captured-event', (_button, event) => this._clicked(event));
         this._placeButton();
 
         this._content = new PopupMenu.PopupMenuSection();
@@ -94,6 +98,35 @@ export class Panel {
             this._render(false);
             return GLib.SOURCE_CONTINUE;
         });
+    }
+
+    // A left click opens the service's app. Other clicks, touch and keys keep opening the details.
+    _clicked(event) {
+        if (event.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== Clutter.BUTTON_PRIMARY)
+            return Clutter.EVENT_PROPAGATE;
+        const [x, y] = event.get_coords();
+        const vertical = this._vertical();
+        const spans = this._services.map(actor => {
+            const [left, top] = actor.get_transformed_position();
+            const [width, height] = actor.get_transformed_size();
+            return vertical ? [top, top + height] : [left, left + width];
+        });
+        return this._openApp(names[spanAt(spans, vertical ? y : x)][0]) ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
+    }
+
+    _openApp(scheme) {
+        try {
+            const id = Gio.AppInfo.get_default_for_uri_scheme(scheme)?.get_id();
+            const app = id && Shell.AppSystem.get_default().lookup_app(id);
+            if (!app) return false;
+            app.activate();
+        } catch (error) {
+            logError(error, 'AI Usage Tray');
+            return false;
+        }
+        this._button.menu.close();
+        Main.overview.hide();
+        return true;
     }
 
     _placeButton() {
@@ -240,12 +273,15 @@ export class Panel {
         if (!force && signature === this._previous) return;
         this._previous = signature;
         this._strip.destroy_all_children();
+        this._services = [];
         setBoxVertical(this._strip, vertical);
         for (const [i, view] of views.entries()) {
             const key = names[i][0];
             if (i && mode !== 'inline') this._strip.add_child(new St.Widget({style_class: vertical ? 'aut-rule' : 'aut-separator',
                 y_align: Clutter.ActorAlign.CENTER}));
-            this._strip.add_child(panelService(this._icons[key], key, view, mode, vertical, thickness));
+            const service = panelService(this._icons[key], key, view, mode, vertical, thickness);
+            this._services.push(service);
+            this._strip.add_child(service);
         }
         this._button.accessible_name = views.map(v => v.name + ' ' + panelPeriods.map(m =>
             periodLabel(m) + ' ' + reading(v, m).text).concat(v.models.map(m => m.name + ' ' + modelText(m))).join(', ') +

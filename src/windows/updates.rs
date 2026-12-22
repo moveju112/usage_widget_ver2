@@ -23,7 +23,7 @@ pub(super) const RESTARTED: &str = "AI_USAGE_TRAY_RESTARTED";
 
 /// A tray restarted by its exiting predecessor is not started by the user, so Windows can deny
 /// it foreground rights; pass on this process's rights before starting the next one.
-fn share_foreground() {
+pub(super) fn share_foreground() {
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 

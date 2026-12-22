@@ -146,8 +146,15 @@ struct Frame {
     height: i32,
 }
 
+/// Device pixels: the whole panel, and where the second service starts.
+#[derive(Clone, Copy)]
+struct Extent {
+    width: i32,
+    split: i32,
+}
+
 pub(super) struct Panel {
-    cached: RefCell<Option<(Frame, i32)>>,
+    cached: RefCell<Option<(Frame, Extent)>>,
 }
 
 impl Panel {
@@ -155,6 +162,13 @@ impl Panel {
         gdiplus().map(|_| Self {
             cached: RefCell::default(),
         })
+    }
+
+    /// The service drawn at a horizontal position in the panel window.
+    pub fn service_at(&self, x: i32) -> Option<usize> {
+        let cached = self.cached.borrow();
+        let (_, extent) = cached.as_ref()?;
+        Some(usize::from(x >= extent.split))
     }
 
     pub fn update(
@@ -172,17 +186,17 @@ impl Panel {
             height,
             colors: Colors::taskbar(),
         };
-        if let Some((previous, width)) = self.cached.borrow().as_ref() {
+        if let Some((previous, extent)) = self.cached.borrow().as_ref() {
             if previous == &frame {
-                return Some(*width);
+                return Some(extent.width);
             }
         }
         let scale = dpi as f32 / 96.0;
         let surface = Surface::new((384.0 * scale).ceil() as i32, height)?;
-        let width = surface.draw(&frame, scale)?;
-        surface.present(window, width, height)?;
-        self.cached.replace(Some((frame, width)));
-        Some(width)
+        let extent = surface.draw(&frame, scale)?;
+        surface.present(window, extent.width, height)?;
+        self.cached.replace(Some((frame, extent)));
+        Some(extent.width)
     }
 }
 
@@ -234,7 +248,7 @@ impl Surface {
         }
     }
 
-    fn draw(&self, frame: &Frame, scale: f32) -> Option<i32> {
+    fn draw(&self, frame: &Frame, scale: f32) -> Option<Extent> {
         let bitmap = Resource::new(GdipDisposeImage, |out| unsafe {
             GdipCreateBitmapFromScan0(
                 self.width,
@@ -272,7 +286,12 @@ impl Surface {
             bold,
         };
         let mut x = 4.0;
+        let mut split = 0;
         for (index, service) in frame.services.iter().enumerate() {
+            if index == 1 {
+                // Halfway across the 6px gap after the first service.
+                split = ((x - 3.0) * scale).round() as i32;
+            }
             let ink = frame.colors.logos[index];
             let middle = height / 2.0;
             let stale = service.stale.iter().any(|&value| value);
@@ -367,7 +386,7 @@ impl Surface {
         }
         unsafe { GdipFlush(graphics.ptr, FlushIntentionSync) };
         let width = ((x - 2.0) * scale).ceil() as i32;
-        (width <= self.width).then_some(width)
+        (width <= self.width).then_some(Extent { width, split })
     }
 
     fn present(&self, window: HWND, width: i32, height: i32) -> Option<()> {
@@ -689,8 +708,10 @@ mod tests {
             let surface = Surface::new((384.0 * scale) as i32, height).unwrap();
             for mode in 0..3 {
                 frame.mode = mode;
-                let width = surface.draw(&frame, scale).unwrap();
+                let Extent { width, split } = surface.draw(&frame, scale).unwrap();
                 assert!((60.0..320.0).contains(&(width as f32 / scale)));
+                let min = (20.0 * scale) as i32;
+                assert!((min..width - min).contains(&split), "{split} of {width}");
                 let bytes = unsafe {
                     std::slice::from_raw_parts(
                         surface.pixels,
@@ -698,12 +719,13 @@ mod tests {
                     )
                 };
                 assert_eq!(&bytes[..4], &[0, 0, 0, 1]);
-                let colors = bytes.chunks_exact(4);
-                for logo in frame.colors.logos {
+                let colors = bytes.chunks_exact(4).enumerate();
+                for (index, logo) in frame.colors.logos.into_iter().enumerate() {
                     let [blue, green, red, _] = logo.to_le_bytes();
                     assert!(
-                        colors.clone().any(|pixel| {
-                            pixel[3] > 128
+                        colors.clone().any(|(at, pixel)| {
+                            usize::from(at as i32 % surface.width >= split) == index
+                                && pixel[3] > 128
                                 && (i32::from(pixel[2]) * 255 / i32::from(pixel[3])
                                     - i32::from(red))
                                 .abs()

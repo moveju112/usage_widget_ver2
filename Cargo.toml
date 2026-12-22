@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-tray"
-version = "0.27.7"
+version = "0.28.0"
 edition = "2024"
 publish = false
 
@@ -19,6 +19,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
     "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",

@@ -1,4 +1,4 @@
-import {inlineAmounts, modelReadings, modelText, present, percent, periodLabel, reading} from '../extension/display.js';
+import {inlineAmounts, modelReadings, modelText, present, percent, periodLabel, reading, spanAt} from '../extension/display.js';
 function equal(actual, expected) {
     if (actual !== expected) throw Error(JSON.stringify({actual, expected}));
 }
@@ -52,3 +52,9 @@ equal(withModels([scoped(49, {received: now-1800})]).status, '정상');
 equal(modelReadings(withModels([scoped(49, {resets: now})]),10080).length, 0);
 equal(withModels(undefined).models.length, 0);
 print('모델별 한도 검증 통과');
+
+const spans = [[10, 40], [46, 90]];
+for (const [position, index] of [[0, 0], [10, 0], [40, 0], [42, 0], [44, 1], [46, 1], [200, 1]])
+    equal(spanAt(spans, position), index);
+equal(spanAt([[46, 90], [10, 40]], 20), 1);
+print('클릭한 서비스 판정 검증 통과');
