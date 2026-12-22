@@ -20,6 +20,7 @@ pub use pairing::{register, setup};
 pub const INTERVAL: Duration = Duration::from_secs(30);
 const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_PACKET: u64 = 32 * 1024;
+const FAR_FUTURE: f64 = 253402300800.0;
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
 
 fn invalid() -> io::Error {
@@ -205,7 +206,40 @@ impl Samples {
     }
 }
 
-fn payload(current: &Value, request: &Value, at: f64) -> io::Result<Value> {
+// How far to move the sender's times to fit this clock. The delivery itself takes up to a
+// deadline, so only a larger gap means that the two clocks disagree.
+fn clock_offset(sent: &Value, at: f64) -> f64 {
+    let offset = timestamp(sent).map_or(0.0, |sent| at - sent);
+    if (-5.0..=DEADLINE.as_secs_f64()).contains(&offset) {
+        0.0
+    } else {
+        offset
+    }
+}
+
+fn shift_received(usage: &Value, offset: f64) -> Value {
+    let mut usage = usage.clone();
+    let shift = |row: &mut Value| {
+        if let Some(at) = row["received"].as_f64() {
+            row["received"] = (at + offset).into();
+        }
+    };
+    for field in ["windows", "models"] {
+        usage
+            .get_mut(field)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter(|row| row.is_object())
+            .for_each(shift);
+    }
+    if usage.is_object() {
+        shift(&mut usage);
+    }
+    usage
+}
+
+fn payload(current: &Value, request: &Value, at: f64, offset: f64) -> io::Result<Value> {
     if request["version"] != 1 || !request["providers"].is_object() {
         return Err(invalid());
     }
@@ -219,7 +253,11 @@ fn payload(current: &Value, request: &Value, at: f64) -> io::Result<Value> {
         if account(&existing["account"]).is_some_and(|bound| bound != tag) {
             continue;
         }
-        if let Some(usage) = merge(&existing["usage"], &member["usage"], at + 5.0) {
+        if let Some(usage) = merge(
+            &existing["usage"],
+            &shift_received(&member["usage"], offset),
+            at + 5.0,
+        ) {
             next[name] = json!({"account":tag,"usage":usage});
         }
     }
@@ -307,14 +345,19 @@ fn set_runner(dir: &Path, device: &str, on: bool) -> io::Result<()> {
     https::clear_runner(dir)
 }
 
+// The hub host takes the role only because nobody else had it, so an explicit claim replaces it.
+fn runner_taken(dir: &Path, device: &str) -> io::Result<bool> {
+    Ok(designated_runner(dir)?
+        .is_some_and(|current| current != device && current != local_device()))
+}
+
 fn claim_runner(dir: &Path, device: &str) -> io::Result<()> {
-    match designated_runner(dir)?.as_deref() {
-        None => write(&dir.join("runner.json"), &json!({"device":device})),
-        Some(current) if current == device => Ok(()),
-        _ => Err(io::Error::other(
+    if runner_taken(dir, device)? {
+        return Err(io::Error::other(
             "이미 다른 허브 예약 실행 기기가 지정돼 있어.",
-        )),
+        ));
     }
+    set_runner(dir, device, true)
 }
 
 fn designated_runner(dir: &Path) -> io::Result<Option<String>> {
@@ -353,7 +396,8 @@ fn exchange_locked(device: &str, dir: &Path, request: &Value) -> io::Result<Valu
     let file = dir.join("usage.json");
     let old = schedule::read_optional(&file)?;
     let current = if old.is_null() { json!({}) } else { old };
-    let next = payload(&current, request, now())?;
+    let at = now();
+    let next = payload(&current, request, at, clock_offset(&request["sent"], at))?;
     if let Some(on) = request["runner"].as_bool() {
         set_runner(dir, device, on)?;
     }
@@ -362,7 +406,8 @@ fn exchange_locked(device: &str, dir: &Path, request: &Value) -> io::Result<Valu
         write(&file, &next)?;
     }
     Ok(
-        json!({"version":1,"device":device,"providers":next,"runner":runner.as_deref() == Some(device)}),
+        json!({"version":1,"device":device,"providers":next,"runner":runner.as_deref() == Some(device),
+            "assigned":runner.is_some(),"sent":now()}),
     )
 }
 
@@ -379,9 +424,20 @@ pub fn connect(args: &[OsString]) -> io::Result<()> {
     crate::publish(&json!({"version":1,"publicKey":public}))
 }
 
+// Hands the schedule role back so it does not stay with a device that is gone. An unreachable hub
+// does not keep the device connected; it keeps the role until this or another device takes it.
 pub fn disconnect() -> io::Result<()> {
+    let endpoint = Client::load().and_then(|hub| hub.endpoint);
     remove_file(&config_file())?;
     remove_file(&runner_request_file())?;
+    if let Some(endpoint) = endpoint.filter(|e| !matches!(e.transport, Transport::Local)) {
+        let release = json!({"version":1,"providers":{},"runner":false});
+        if endpoint.request(release, &AtomicBool::new(false)).is_none() {
+            eprintln!(
+                "허브에 연결할 수 없어서 이 기기의 예약 실행 역할이 허브에 남았을 수 있어. 다른 기기에서 예약 실행을 켜면 옮겨져."
+            );
+        }
+    }
     remove_file(&cache_file())
 }
 
@@ -456,7 +512,8 @@ impl Endpoint {
         Some(reply)
     }
 
-    fn request(&self, request: Value, cancel: &AtomicBool) -> Option<Value> {
+    fn request(&self, mut request: Value, cancel: &AtomicBool) -> Option<Value> {
+        request["sent"] = now().into();
         let reply = match &self.transport {
             Transport::Ssh { host, key } => {
                 let mut cmd = pairing::openssh("ssh").ok()?;
@@ -494,8 +551,13 @@ fn normalize_reply(reply: &Value, expected_device: &str) -> Option<Value> {
         return None;
     }
     let runner = reply["runner"].as_bool()?;
-    let providers = payload(&json!({}), reply, 253402300800.0).ok()?;
-    Some(json!({"version":1,"device":expected_device,"providers":providers,"runner":runner}))
+    // An older hub does not say whether another device holds the role.
+    let assigned = reply["assigned"].as_bool().unwrap_or(true);
+    let offset = clock_offset(&reply["sent"], now());
+    let providers = payload(&json!({}), reply, FAR_FUTURE, offset).ok()?;
+    Some(
+        json!({"version":1,"device":expected_device,"providers":providers,"runner":runner,"assigned":assigned}),
+    )
 }
 
 pub struct Client {
@@ -552,7 +614,8 @@ impl Client {
         if self.online
             && self.reply["runner"] == true
             && let Identity::Verified(id) = &samples.identities[i]
-            && account(&provider["account"]) == Some(id.as_str())
+            // The hub binds an account by its first usage, which a new account does not have yet.
+            && account(&provider["account"]).is_none_or(|bound| bound == id)
         {
             Some(id.to_owned())
         } else {
@@ -573,7 +636,12 @@ impl Client {
                 // A healthy but unidentified local account stays local. A fresh tray can
                 // render its cache while a local probe is still in flight.
                 Identity::Unknown if state[name]["status"] == "ok" => mismatch = true,
-                _ => state[name] = provider["usage"].clone(),
+                // This device can have a newer value than the last sync, most of all when offline.
+                _ => {
+                    let local = &samples.providers[name]["usage"];
+                    state[name] = merge(&provider["usage"], local, FAR_FUTURE)
+                        .unwrap_or_else(|| provider["usage"].clone());
+                }
             }
         }
         let time = self
@@ -586,6 +654,7 @@ impl Client {
             Some(false) => "releasing",
             None if !self.online => "offline",
             None if designated => "runner",
+            None if self.reply["assigned"] == false => "unassigned",
             None => "standby",
         };
         state["hub"] = json!({"online":self.online,"synced":self.synced,

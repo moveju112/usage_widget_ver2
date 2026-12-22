@@ -72,7 +72,8 @@ pub(super) fn configure(
         return Err(io::Error::other("허브에서 발급한 초대 코드를 입력해."));
     }
     let secret = local_key(folder)?;
-    let credential = hash(&format!("ai-usage-tray/https/v1\n{secret}\n{url}\n{code}"));
+    // One identity per hub, so connecting again with a new code keeps the role on this device.
+    let credential = hash(&format!("ai-usage-tray/https/v2\n{secret}\n{url}"));
     let device = hash(&credential);
     let reply = post(
         &url,
@@ -155,10 +156,8 @@ pub fn revoke(device: &str) -> io::Result<()> {
     let path = dir.join("https.json");
     let mut state = registry(&dir)?;
     state["devices"].as_object_mut().unwrap().remove(device);
-    if state["runner"] == device {
-        state.as_object_mut().unwrap().remove("runner");
-    }
-    write(&path, &state)
+    write(&path, &state)?;
+    set_runner(&dir, device, false)
 }
 
 fn handle(dir: &Path, request: &Value, pair: bool) -> Result<Value, StatusCode> {
@@ -187,20 +186,16 @@ fn handle(dir: &Path, request: &Value, pair: bool) -> Result<Value, StatusCode> 
             .is_some_and(|expires| expires > now()) => {}
         _ => return Err(StatusCode::UNAUTHORIZED),
     }
-    if invite["runner"] == true {
-        if designated_runner(dir)
-            .map_err(internal)?
-            .is_some_and(|runner| runner != device)
-        {
-            return Err(StatusCode::CONFLICT);
-        }
-        state["runner"] = device.clone().into();
-    } else if designated_runner(dir).map_err(internal)?.is_none() {
-        // The first device keeps scheduled calls running until the user moves the role.
-        state["runner"] = device.clone().into();
+    let explicit = invite["runner"] == true;
+    if explicit && runner_taken(dir, &device).map_err(internal)? {
+        return Err(StatusCode::CONFLICT);
     }
     state["devices"][&device] = true.into();
     state["invites"][&digest]["device"] = device.clone().into();
+    // The first device keeps scheduled calls running until the user moves the role.
+    if explicit || designated_runner(dir).map_err(internal)?.is_none() {
+        claim_runner(dir, &device).map_err(internal)?;
+    }
     write(&dir.join("https.json"), &state).map_err(internal)?;
     Ok(json!({"version":1,"device":device}))
 }

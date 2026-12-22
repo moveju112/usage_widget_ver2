@@ -89,6 +89,7 @@ function addHubConnection(page, executable, actions) {
     });
     disconnect.connect('clicked', () => {
         busy = true;
+        connected.subtitle = '연결 해제 중';
         update();
         runTool(executable, ['hub-disconnect'], '', error => {
             busy = false;
@@ -117,6 +118,7 @@ const runnerText = {
     local: '허브에 연결하지 않아 이 기기에서 예약을 실행해.',
     runner: '이 기기가 예약 호출과 주간 자동 깨우기를 맡고 있어.',
     standby: '다른 기기가 예약을 맡고 있어. 켜면 이 기기로 옮겨.',
+    unassigned: '예약을 맡은 기기가 없어. 켜면 이 기기에서 실행해.',
     offline: '허브 연결 안 됨 · 다시 연결될 때까지 예약 호출을 쉬어.',
     claiming: '이 기기로 옮기는 중 · 허브와 다음 동기화 때 적용돼.',
     releasing: '예약 실행을 넘기는 중 · 허브와 다음 동기화 때 적용돼.',

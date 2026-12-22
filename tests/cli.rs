@@ -1739,3 +1739,208 @@ done"#));
     assert!(!windows.path("home/unexpected-call").exists());
     assert!(!linux.path("home/unexpected-call").exists());
 }
+
+// A hub served over HTTP, with a curl on each device that sends its HTTPS requests there.
+struct HttpHub {
+    user: User,
+    port: u16,
+    server: std::process::Child,
+}
+impl HttpHub {
+    fn new() -> Self {
+        let user = User::new();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = user
+            .command(BIN)
+            .args(["hub-http", &port.to_string()])
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        Self { user, port, server }
+    }
+    fn device(&self, account: &str) -> User {
+        let device = User::new();
+        fs::write(
+            device.path("home/.claude.json"),
+            json!({"oauthAccount":{"accountUuid":account}}).to_string(),
+        )
+        .unwrap();
+        device.fake(
+            "curl",
+            &format!(
+                r#"[ ! -e "$HOME/offline" ] || exit 7
+for arg do
+    shift
+    case "$arg" in
+        =https) arg='=http' ;;
+        https://hub.test/*) arg="http://127.0.0.1:{}/$(echo "$arg" | cut -d/ -f4-)" ;;
+    esac
+    set -- "$@" "$arg"
+done
+exec /usr/bin/curl "$@""#,
+                self.port
+            ),
+        );
+        device
+    }
+    fn pair(&self, device: &User, options: &[&str]) -> String {
+        let invite = self
+            .user
+            .command(BIN)
+            .arg("hub-invite")
+            .args(options)
+            .output()
+            .unwrap();
+        let code = String::from_utf8(invite.stdout).unwrap();
+        let paired = input(
+            device.command(BIN).arg("hub-setup"),
+            json!({"transport":"https","address":"https://hub.test","code":code.trim()})
+                .to_string()
+                .as_bytes(),
+        );
+        assert!(paired.status.success(), "{paired:?}");
+        let reply: Value = serde_json::from_slice(&paired.stdout).unwrap();
+        reply["device"].as_str().unwrap().to_owned()
+    }
+}
+impl Drop for HttpHub {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+fn hub_sync(device: &User) -> Value {
+    serde_json::from_slice(&device.run("hub-sync").stdout).unwrap()
+}
+
+#[test]
+fn hub_role_does_not_stay_with_a_disconnected_or_revoked_device() {
+    let hub = HttpHub::new();
+    let [first, second] = std::array::from_fn(|_| hub.device("shared-account"));
+    let scheduling = |device: &User| hub_sync(device)["hub"]["scheduling"].clone();
+    hub.pair(&first, &[]);
+    hub.pair(&second, &[]);
+    assert_eq!(scheduling(&first), "runner");
+    assert_eq!(scheduling(&second), "standby");
+
+    first.run("hub-disconnect");
+    assert_eq!(scheduling(&second), "unassigned");
+    hub.pair(&first, &[]);
+    assert_eq!(scheduling(&first), "runner");
+
+    // An unreachable hub cannot take the role back, so the same device must regain it.
+    fs::write(first.path("home/offline"), "").unwrap();
+    first.run("hub-disconnect");
+    assert!(!first.path("home/.config/ai-usage-tray/hub.json").exists());
+    fs::remove_file(first.path("home/offline")).unwrap();
+    hub.pair(&first, &[]);
+    assert_eq!(scheduling(&first), "runner");
+
+    let device = hub.pair(&second, &[]);
+    let moved = second.command(BIN).args(["hub-runner", "on"]).status();
+    assert!(moved.unwrap().success());
+    assert_eq!(scheduling(&second), "runner");
+    let revoked = hub.user.command(BIN).args(["hub-revoke", &device]).status();
+    assert!(revoked.unwrap().success());
+    assert_eq!(scheduling(&first), "unassigned");
+}
+
+#[test]
+fn hub_does_not_hide_newer_local_usage_when_offline() {
+    let hub = HttpHub::new();
+    let device = hub.device("shared-account");
+    let capture = |percent: u32| {
+        device.capture(
+            json!({"rate_limits":{"five_hour":{"used_percentage":percent}}})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    capture(42);
+    hub.pair(&device, &[]);
+    assert_eq!(hub_sync(&device)["claude"]["windows"][0]["percent"], 42);
+
+    fs::write(device.path("home/offline"), "").unwrap();
+    capture(80);
+    let offline = hub_sync(&device);
+    assert_eq!(offline["hub"]["online"], false);
+    assert_eq!(offline["claude"]["windows"][0]["percent"], 80);
+}
+
+#[test]
+fn running_tray_joins_the_hub_it_starts_hosting_and_yields_to_an_invited_runner() {
+    let hub = HttpHub::new();
+    let device = hub.device("shared-account");
+    let (mut tray, updates) = scheduled_worker(&hub.user, "UTC", "");
+    assert_eq!(updates.recv().unwrap()["hub"], Value::Null);
+    hub.user.run("hub-invite");
+    let joined = wait_schedule(&updates, "hub", |state| state["online"] == true);
+    assert_eq!(joined["transport"], "local");
+    assert_eq!(joined["scheduling"], "runner");
+    drop(tray.stdin.take());
+    assert!(tray.wait().unwrap().success());
+
+    hub.pair(&device, &["--runner"]);
+    assert_eq!(hub_sync(&device)["hub"]["scheduling"], "runner");
+    assert_eq!(hub_sync(&hub.user)["hub"]["scheduling"], "standby");
+}
+
+#[test]
+fn hub_runner_schedules_before_its_account_has_any_usage() {
+    let hub = HttpHub::new();
+    let device = hub.device("new-account");
+    let dir = device.path("home/.config/ai-usage-tray");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("claude-schedule.json"),
+        json!({"enabled":true,"start":"00:00","end":"23:59","seed":"fixture","model":"",
+            "termsConsentVersion":1})
+        .to_string(),
+    )
+    .unwrap();
+    hub.pair(&device, &[]);
+    let (mut tray, updates) = scheduled_worker(&device, "UTC", "");
+    wait_schedule(&updates, "claudeSchedule", |state| {
+        state["status"] == "on" || state["status"] == "running"
+    });
+    drop(tray.stdin.take());
+    assert!(tray.wait().unwrap().success());
+}
+
+#[test]
+fn hub_corrects_observation_times_from_a_device_with_a_wrong_clock() {
+    let hub = User::new();
+    let dir = hub.path("home/.local/state/ai-usage-tray/hub");
+    let device = "a".repeat(64);
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    for (skew, percent) in [(600.0, 21), (-600.0, 34)] {
+        let sent = now() + skew;
+        let reply = input(
+            hub.command(BIN).args(["hub-exchange", &device]).arg(&dir),
+            format!(
+                "{}\n",
+                json!({"version":1,"sent":sent,"providers":{"claude":{"account":"c".repeat(64),
+                    "usage":{"received":sent,"windows":[{"minutes":300,"percent":percent}]}}}})
+            )
+            .as_bytes(),
+        );
+        let reply: Value = serde_json::from_slice(&reply.stdout).unwrap();
+        let row = &reply["providers"]["claude"]["usage"]["windows"][0];
+        assert_eq!(row["percent"], percent, "{reply}");
+        assert!((row["received"].as_f64().unwrap() - now()).abs() < 5.0);
+    }
+}

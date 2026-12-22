@@ -110,7 +110,7 @@ pub fn register() -> io::Result<()> {
     let dir = state_folder();
     fs::create_dir_all(&dir)?;
     let _lock = relay::locked(&dir.join("lock"))?;
-    if input["runner"] == true && designated_runner(&dir)?.is_some_and(|runner| runner != device) {
+    if input["runner"] == true && runner_taken(&dir, &device)? {
         return Err(io::Error::other(
             "이미 다른 허브 예약 실행 기기가 지정돼 있어.",
         ));

@@ -33,7 +33,6 @@ pub fn watch(
     mut publish: impl FnMut(&Value) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut client = hub::Client::load();
-    let paired = client.is_some();
     let mut reader = claude::Reader::default();
     let mut state = json!({"version":env!("CARGO_PKG_VERSION"),"gracefulRestart":true,"claude":reader.read(&paths),"codex":empty("app-server","loading"),"notice":"","schedule":{"status":"off"},"claudeSchedule":{"status":"off"}});
     let mut codex_account = None;
@@ -44,17 +43,18 @@ pub fn watch(
     publish(&display)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let calls = Arc::new(RwLock::new(()));
-    let permits = Arc::new(RwLock::new([None, None]));
+    // Without a hub this device always makes its own calls.
+    let permits = Arc::new(RwLock::new(if client.is_some() {
+        [None, None]
+    } else {
+        [Some(None), Some(None)]
+    }));
     let schedulers = std::array::from_fn::<_, 2, _>(|index| {
         let provider = Provider::ALL[index];
         let (input, updates) = mpsc::channel();
         let (paths, cancel, calls, output) =
             (paths.clone(), cancel.clone(), calls.clone(), tx.clone());
-        let permit = if paired {
-            schedule::Permit::Hub(permits.clone(), index)
-        } else {
-            schedule::Permit::Local
-        };
+        let permit = schedule::Permit(permits.clone(), index);
         let worker = thread::spawn(move || {
             schedule::watch(provider, paths, cancel, calls, permit, updates, |update| {
                 let _ = output.send(Event::Schedule(provider, update));
@@ -80,6 +80,7 @@ pub fn watch(
         if job.is_none() && Instant::now() >= next_query {
             next_query = Instant::now() + INTERVAL;
             let (path, stop, output) = (paths.clone(), cancel.clone(), tx.clone());
+            let paired = client.is_some();
             job = Some(thread::spawn(move || {
                 let (usage, account) = if paired {
                     codex::read_for_hub(&path, &stop, TIMEOUT)
@@ -137,7 +138,7 @@ pub fn watch(
                 if let Some(handle) = job.take() {
                     let _ = handle.join();
                 }
-                if paired {
+                if client.is_some() {
                     if account != codex_account
                         || next_hub > Instant::now() + Duration::from_secs(5)
                     {
@@ -172,6 +173,16 @@ pub fn watch(
                 changed = true;
             }
             next_local = Instant::now() + Duration::from_secs(2);
+            // Another process can connect this device or make it a hub while the tray runs. Its
+            // own schedule must stop then, or two devices would make the same calls.
+            if client.is_none() {
+                client = hub::Client::load();
+                if client.is_some() {
+                    next_query = Instant::now();
+                    next_hub = next_query;
+                    changed = true;
+                }
+            }
         }
         if let Some(hub) = &client {
             if changed {
@@ -180,7 +191,7 @@ pub fn watch(
             }
             let active = std::array::from_fn(|index| hub.runner_account(&samples, index));
             let observe = active[1].is_some();
-            *permits.write().unwrap() = active;
+            *permits.write().unwrap() = active.map(|account| account.map(Some));
             if observe {
                 if weekly.as_ref() != Some(&display["codex"]) {
                     let _ = codex_schedule.send(display["codex"].clone());
@@ -190,7 +201,7 @@ pub fn watch(
                 weekly = None;
             }
         }
-        if changed && let Err(err) = publish(if paired { &display } else { &state }) {
+        if changed && let Err(err) = publish(if client.is_some() { &display } else { &state }) {
             break Err(err);
         }
     };

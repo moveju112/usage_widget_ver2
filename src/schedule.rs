@@ -432,17 +432,14 @@ pub enum Update {
     WeeklyFinished(bool),
 }
 
+/// Whether each provider may make calls now, and the account a hub limits them to.
+pub type Grants = [Option<Option<String>>; 2];
+
 #[derive(Clone)]
-pub enum Permit {
-    Local,
-    Hub(Arc<RwLock<[Option<String>; 2]>>, usize),
-}
+pub struct Permit(pub Arc<RwLock<Grants>>, pub usize);
 impl Permit {
     fn account(&self) -> Option<Option<String>> {
-        match self {
-            Self::Local => Some(None),
-            Self::Hub(accounts, index) => accounts.read().ok()?[*index].clone().map(Some),
-        }
+        self.0.read().ok()?[self.1].clone()
     }
 }
 

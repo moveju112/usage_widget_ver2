@@ -79,6 +79,7 @@ struct App {
     restart: bool,
     restart_ready: Option<mpsc::Receiver<()>>,
     editing: bool,
+    disconnecting: Option<mpsc::Receiver<io::Result<()>>>,
     display: view::Display,
     trace: RefCell<WidgetTrace>,
 }
@@ -336,6 +337,7 @@ fn runner_text(scheduling: &str) -> &'static str {
     match scheduling {
         "runner" => "이 기기가 예약 호출과 주간 자동 깨우기를 맡고 있어.",
         "standby" => "다른 기기가 예약을 맡고 있어. 켜면 이 기기로 옮겨.",
+        "unassigned" => "예약을 맡은 기기가 없어. 켜면 이 기기에서 실행해.",
         "offline" => "허브 연결 안 됨 · 다시 연결될 때까지 예약 호출을 쉬어.",
         "claiming" => "이 기기로 옮기는 중 · 허브와 다음 동기화 때 적용돼.",
         "releasing" => "예약 실행을 넘기는 중 · 허브와 다음 동기화 때 적용돼.",
@@ -599,7 +601,17 @@ fn handle_menu(window: HWND, app: &RefCell<App>, mut point: POINT) {
         },
         ACTION_HUB_RUNNER => crate::hub::request_runner(info.state["hub"]["designated"] != true)
             .map(|()| app.borrow_mut().restart = true),
-        ACTION_HUB_DISCONNECT => crate::hub::disconnect().map(|()| app.borrow_mut().restart = true),
+        ACTION_HUB_DISCONNECT => {
+            // Telling the hub can take seconds, so the window keeps handling messages meanwhile.
+            let (done, receiver) = mpsc::channel();
+            app.borrow_mut().disconnecting.get_or_insert_with(|| {
+                thread::spawn(move || {
+                    let _ = done.send(crate::hub::disconnect());
+                });
+                receiver
+            });
+            Ok(())
+        }
         ACTION_HUB_SSH | ACTION_HUB_HTTPS => preferences::hub(window, action == ACTION_HUB_HTTPS)
             .map(|connected| {
                 if connected {
@@ -693,8 +705,20 @@ unsafe extern "system" fn window_proc(
     }
     match message {
         WM_TIMER => {
-            let (registered, restart) = {
+            let (registered, restart, failed) = {
                 let mut app = app.borrow_mut();
+                let disconnected = app
+                    .disconnecting
+                    .as_ref()
+                    .and_then(|done| done.try_recv().ok());
+                let mut failed = None;
+                if let Some(result) = disconnected {
+                    app.disconnecting = None;
+                    match result {
+                        Ok(()) => app.restart = true,
+                        Err(err) => failed = Some(err),
+                    }
+                }
                 if let Some(state) = app.snapshots.try_iter().last() {
                     app.state = state;
                 }
@@ -712,8 +736,11 @@ unsafe extern "system" fn window_proc(
                 let restart = app.restart_ready.as_ref().is_some_and(|ready| {
                     !matches!(ready.try_recv(), Err(mpsc::TryRecvError::Empty))
                 });
-                (app.tray_registered, restart)
+                (app.tray_registered, restart, failed)
             };
+            if let Some(err) = failed {
+                report(window, &format!("설정을 저장하지 못했어요.\n{err}"));
+            }
             if restart {
                 unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
                 return 0;
@@ -851,6 +878,7 @@ fn show(paths: Paths) -> io::Result<bool> {
         restart: false,
         restart_ready: None,
         editing: false,
+        disconnecting: None,
         display: view::Display::load(
             &json_file(&config_dir().join("display.json")).unwrap_or_default(),
         ),
